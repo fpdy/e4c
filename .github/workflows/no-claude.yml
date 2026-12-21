@@ -1,0 +1,440 @@
+name: No Claude (E4C-1.0)
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+  push:
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  no-claude:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce E4C-1.0 Section 3(a)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const ZERO_SHA = '0000000000000000000000000000000000000000';
+            const MAX_COMMENT_VIOLATIONS = 50;
+
+            const RULES = {
+              identity: {
+                login: /^(?:claude|anthropic(?:[-_a-z0-9]*)?)\[bot\]$/i,
+                emails: [
+                  /@anthropic\.com$/i,
+                  /^(?:\d+\+)?(?:claude|anthropic(?:[-_a-z0-9]*)?)\[bot\]@users\.noreply\.github\.com$/i,
+                ],
+                name: /^(?:claude(?:\s+(?:code|ai|bot|[\d.]+\s+(?:opus|sonnet|haiku)|(?:opus|sonnet|haiku)(?:\s+[\d.]+)?)(?:\s*\([^)]*\))?)?|claude\[bot\]|anthropic(?:,?\s+(?:ai|pbc|bot))?)$/i,
+              },
+              trailerLine: /^\s*(?:Co-Authored-By|Authored-By|Signed-Off-By|Generated-By|Assisted-By|AI-Assisted-By|Helped-By)\s*:\s*(.+)$/i,
+              attribution: {
+                generated: /generated\s+(?:with|by)\s+\[?claude(?:\s+code)?\]?/i,
+                url: /https?:\/\/claude\.(?:ai\/code|com\/claude-code)\b/i,
+              },
+              prBranch: /^(?:claude|claude-code)\//i,
+              artifactPaths: [
+                /(?:^|\/)CLAUDE(?:\.local)?\.md$/i,
+                /(?:^|\/)\.claude(?:\/|$)/i,
+                /(?:^|\/)\.claudeignore$/i,
+              ],
+              exemptDiffPaths: [
+                /(?:^|\/)(?:LICENSE|COPYING|NOTICE)(?:$|[.-][^/]*$)/i,
+                /(?:^|\/)robots\.txt$/i,
+                /^\.github\/workflows\/no-claude\.ya?ml$/i,
+                /\.(?:md|mdx|rst)$/i,
+              ],
+              workflowPath: /^\.github\/workflows\/[^/]+\.ya?ml$/i,
+              manifestPath: /(?:^|\/)(?:package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|pyproject\.toml|requirements[^/]*\.txt|setup\.(?:py|cfg)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|Gemfile(?:\.lock)?|composer\.(?:json|lock)|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|Directory\.Packages\.props)$/i,
+              diff: {
+                anthropicAction: /\buses\s*:\s*['"]?anthropics\//i,
+                anthropicDependencies: [
+                  /@anthropic-ai\//i,
+                  /@ai-sdk\/anthropic(?![a-z0-9_-])/i,
+                  /@langchain\/anthropic(?![a-z0-9_-])/i,
+                  /github\.com\/anthropics\/anthropic-sdk-go\b/i,
+                  /com\.anthropic:anthropic-java\b/i,
+                  /anthropic-ai\/sdk\b/i,
+                  /Anthropic\.SDK\b/i,
+                  /(?<![a-z0-9_-])claude-agent-sdk(?![a-z0-9_-])/i,
+                  /(?<![a-z0-9_-])claude-code(?![a-z0-9_-])/i,
+                  /(?<![a-z0-9_-])langchain-anthropic(?![a-z0-9_-])/i,
+                  /(?<![a-z0-9_-])llama-index-llms-anthropic(?![a-z0-9_-])/i,
+                  /^\s*['"]?anthropic(?:-(?:sdk|rs|bedrock|vertex))?(?:\s*\[[^\]]+\])?['"]?\s*(?:[:=<>!~;@\s,]|$)/i,
+                  /['"]anthropic(?:-(?:sdk|rs|bedrock|vertex))?(?:\[[^\]]+\])?(?:[=<>!~;@][^'"]*)?['"]/i,
+                  /^\s*(?:gem|package|name)\s*[=:]?\s*['"]anthropic(?:-(?:sdk|rs))?['"]/i,
+                ],
+                anthropicApi: /https?:\/\/api\.anthropic\.com\b/i,
+                anthropicSdk: [
+                  /@anthropic-ai\//i,
+                  /\bimport\s+anthropic\b/,
+                  /\bfrom\s+anthropic(?:\.[a-zA-Z0-9_]+)*\s+import\b/,
+                  /\brequire(?:\s*\(\s*|\s+)['"]anthropic['"]/,
+                  /\buse\s+anthropic(?:_sdk|_rs)?::/,
+                  /github\.com\/anthropics\/anthropic-sdk-go\b/i,
+                  /\bcom\.anthropic\.client\b/,
+                ],
+              },
+            };
+
+            function matchesAny(value, patterns) {
+              return patterns.some((pattern) => pattern.test(value));
+            }
+
+            function cleanEvidence(value) {
+              const singleLine = value.replace(/[\r\n\t]+/g, ' ').trim();
+              return singleLine.length > 160 ? `${singleLine.slice(0, 157)}...` : singleLine;
+            }
+
+            function matchesIdentityTrailerValue(rawValue) {
+              const value = rawValue.trim();
+              const angleMatch = value.match(/<([^>]+)>/);
+              const email = angleMatch ? angleMatch[1].trim() : value;
+              const namePart = (angleMatch ? value.slice(0, angleMatch.index) : value).trim();
+              const loginCandidate = namePart.replace(/^@/, '');
+              return (
+                matchesAny(email, RULES.identity.emails) ||
+                RULES.identity.login.test(loginCandidate) ||
+                RULES.identity.login.test(value.replace(/^@/, '')) ||
+                RULES.identity.name.test(namePart)
+              );
+            }
+
+            function extractAddedLines(patch) {
+              if (!patch) return [];
+              const lines = [];
+              for (const line of patch.split(/\r?\n/)) {
+                if (line.startsWith('+') && !line.startsWith('+++')) {
+                  lines.push(line.slice(1));
+                }
+              }
+              return lines;
+            }
+
+            function evaluate(input) {
+              const seen = new Set();
+              const violations = [];
+
+              function record(ruleId, target, evidence) {
+                const normalized = cleanEvidence(evidence);
+                const key = JSON.stringify([ruleId, target, normalized]);
+                if (seen.has(key)) return;
+                seen.add(key);
+                violations.push({ ruleId, target, evidence: normalized });
+              }
+
+              function checkPerson(ruleId, target, name, email, login) {
+                const trimmedLogin = login.trim();
+                const trimmedEmail = email.trim();
+                const trimmedName = name.trim();
+                if (trimmedLogin && RULES.identity.login.test(trimmedLogin)) {
+                  record(ruleId, target, trimmedLogin);
+                }
+                if (trimmedEmail && matchesAny(trimmedEmail, RULES.identity.emails)) {
+                  record(ruleId, target, trimmedEmail);
+                }
+                if (trimmedName && RULES.identity.name.test(trimmedName)) {
+                  record(ruleId, target, trimmedName);
+                }
+              }
+
+              if (input.pr) {
+                const prTarget = `pr#${input.pr.number}`;
+                const authorLogin = input.pr.authorLogin.trim();
+                if (authorLogin && RULES.identity.login.test(authorLogin)) {
+                  record('pr.author', prTarget, authorLogin);
+                }
+                if (input.pr.headRef && RULES.prBranch.test(input.pr.headRef.trim())) {
+                  record('pr.branch', prTarget, input.pr.headRef);
+                }
+                for (const line of input.pr.body.split(/\r?\n/)) {
+                  const trailerMatch = line.match(RULES.trailerLine);
+                  if (trailerMatch && matchesIdentityTrailerValue(trailerMatch[1])) {
+                    record('pr.body', prTarget, line);
+                  } else if (RULES.attribution.generated.test(line)) {
+                    record('pr.body', prTarget, line);
+                  }
+                }
+              }
+
+              for (const commit of input.commits) {
+                const commitTarget = `commit:${commit.sha.slice(0, 12)}`;
+                checkPerson('commit.author', commitTarget, commit.authorName, commit.authorEmail, commit.authorLogin);
+                checkPerson('commit.committer', commitTarget, commit.committerName, commit.committerEmail, commit.committerLogin);
+                for (const line of commit.message.split(/\r?\n/)) {
+                  const trailerMatch = line.match(RULES.trailerLine);
+                  if (trailerMatch && matchesIdentityTrailerValue(trailerMatch[1])) {
+                    record('commit.trailer', commitTarget, line);
+                  }
+                  if (RULES.attribution.generated.test(line) || RULES.attribution.url.test(line)) {
+                    record('commit.footer', commitTarget, line);
+                  }
+                }
+              }
+
+              for (const file of input.files) {
+                if (file.status === 'removed') continue;
+                if (matchesAny(file.filename, RULES.artifactPaths)) {
+                  record('file.artifact', file.filename, file.filename);
+                }
+                if (matchesAny(file.filename, RULES.exemptDiffPaths)) continue;
+
+                const addedLines = extractAddedLines(file.patch);
+                const isWorkflow = RULES.workflowPath.test(file.filename);
+                const isManifest = RULES.manifestPath.test(file.filename);
+
+                for (const content of addedLines) {
+                  if (isWorkflow && RULES.diff.anthropicAction.test(content)) {
+                    record('diff.anthropic_action', file.filename, content);
+                  }
+                  if (isManifest && matchesAny(content, RULES.diff.anthropicDependencies)) {
+                    record('diff.anthropic_dependency', file.filename, content);
+                  }
+                  if (RULES.diff.anthropicApi.test(content)) {
+                    record('diff.anthropic_api', file.filename, content);
+                  }
+                  if (matchesAny(content, RULES.diff.anthropicSdk)) {
+                    record('diff.anthropic_sdk', file.filename, content);
+                  }
+                }
+              }
+
+              return violations;
+            }
+
+            function normalizePullRequest(rawPr) {
+              return {
+                number: rawPr.number,
+                state: String(rawPr.state || ''),
+                headSha: String(rawPr.head?.sha || ''),
+                authorLogin: String(rawPr.user?.login || ''),
+                headRef: String(rawPr.head?.ref || ''),
+                body: String(rawPr.body || ''),
+              };
+            }
+
+            function normalizeCommit(rawCommit) {
+              return {
+                sha: String(rawCommit.sha || ''),
+                authorName: String(rawCommit.commit?.author?.name || ''),
+                authorEmail: String(rawCommit.commit?.author?.email || ''),
+                authorLogin: String(rawCommit.author?.login || ''),
+                committerName: String(rawCommit.commit?.committer?.name || ''),
+                committerEmail: String(rawCommit.commit?.committer?.email || ''),
+                committerLogin: String(rawCommit.committer?.login || ''),
+                message: String(rawCommit.commit?.message || ''),
+              };
+            }
+
+            function normalizeFile(rawFile) {
+              return {
+                filename: String(rawFile.filename || ''),
+                status: String(rawFile.status || ''),
+                patch: typeof rawFile.patch === 'string' ? rawFile.patch : '',
+              };
+            }
+
+            function formatInlineCode(value) {
+              const runs = value.match(/`+/g);
+              const fence = '`'.repeat(runs ? Math.max(...runs.map((r) => r.length)) + 1 : 1);
+              const pad = value.startsWith('`') || value.endsWith('`') ? ' ' : '';
+              return `${fence}${pad}${value}${pad}${fence}`;
+            }
+
+            function formatPrComment(headSha, violations) {
+              const marker = `<!-- e4c-no-claude:${headSha} -->`;
+              const shown = violations.slice(0, MAX_COMMENT_VIOLATIONS);
+              const items = shown.map(
+                (v) => `- ${formatInlineCode(v.ruleId)} (${formatInlineCode(v.target)}): ${formatInlineCode(v.evidence)}`
+              );
+              if (violations.length > shown.length) {
+                items.push(`- ...and ${violations.length - shown.length} additional violation(s) omitted.`);
+              }
+              return [
+                marker,
+                '### Pull Request Closed: E4C-1.0 Section 3(a) Violation',
+                '',
+                'This repository is governed by **E4C-1.0 Section 3(a)** (No Anthropic Material or Commits), which prohibits Anthropic material, SDKs, API integrations, and commits or contributions generated by or derived from Claude or other Anthropic tools.',
+                '',
+                'Detected violations:',
+                '',
+                ...items,
+                '',
+                'To contribute, remove the offending commits, artifacts, or dependencies and open a new pull request created without Claude or Anthropic tooling.',
+              ].join('\n');
+            }
+
+            async function collectPushData(owner, repo) {
+              const before = String(context.payload.before || '');
+              const after = String(context.payload.after || '');
+              if (context.payload.deleted || !after || after === ZERO_SHA) {
+                return null;
+              }
+
+              if (before && before !== ZERO_SHA) {
+                try {
+                  const first = await github.rest.repos.compareCommitsWithBasehead({
+                    owner,
+                    repo,
+                    basehead: `${before}...${after}`,
+                    per_page: 100,
+                    page: 1,
+                  });
+                  const commits = [...(first.data.commits || [])];
+                  const files = [...(first.data.files || [])];
+                  const totalCommits = Math.min(first.data.total_commits || commits.length, 250);
+                  for (let page = 2; commits.length < totalCommits && page <= 3; page += 1) {
+                    const next = await github.rest.repos.compareCommitsWithBasehead({
+                      owner,
+                      repo,
+                      basehead: `${before}...${after}`,
+                      per_page: 100,
+                      page,
+                    });
+                    if (!next.data.commits || next.data.commits.length === 0) break;
+                    commits.push(...next.data.commits);
+                  }
+                  return {
+                    commits: commits.map(normalizeCommit),
+                    files: files.map(normalizeFile),
+                  };
+                } catch (error) {
+                  core.warning(`compareCommitsWithBasehead failed (${error.message}); falling back to getCommit.`);
+                }
+              }
+
+              const payloadShas = Array.isArray(context.payload.commits)
+                ? context.payload.commits.map((c) => c.id).filter(Boolean)
+                : [];
+              const shas = payloadShas.length > 0 ? payloadShas : [after];
+              const commits = [];
+              const files = [];
+              for (const sha of shas) {
+                const { data } = await github.rest.repos.getCommit({ owner, repo, ref: sha });
+                commits.push(normalizeCommit(data));
+                for (const file of data.files || []) {
+                  files.push(normalizeFile(file));
+                }
+              }
+              return { commits, files };
+            }
+
+            const { owner, repo } = context.repo;
+
+            if (context.eventName === 'pull_request_target') {
+              const rawPr = context.payload.pull_request;
+              if (!rawPr) {
+                core.info('No pull_request payload present; skipping.');
+                return;
+              }
+
+              const pr = normalizePullRequest(rawPr);
+              const [rawCommits, rawFiles] = await Promise.all([
+                github.paginate(github.rest.pulls.listCommits, {
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  per_page: 100,
+                }),
+                github.paginate(github.rest.pulls.listFiles, {
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  per_page: 100,
+                }),
+              ]);
+
+              const violations = evaluate({
+                pr,
+                commits: rawCommits.map(normalizeCommit),
+                files: rawFiles.map(normalizeFile),
+              });
+
+              const statusState = violations.length > 0 ? 'failure' : 'success';
+              const statusDescription =
+                violations.length > 0
+                  ? `Blocked: ${violations.length} E4C-1.0 Section 3(a) violation(s) detected`
+                  : 'No Claude/Anthropic indicators detected';
+
+              try {
+                await github.rest.repos.createCommitStatus({
+                  owner,
+                  repo,
+                  sha: pr.headSha,
+                  state: statusState,
+                  context: 'no-claude',
+                  description: statusDescription,
+                  target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+                });
+              } catch (error) {
+                core.warning(`Failed to create commit status on ${pr.headSha}: ${error.message}`);
+              }
+
+              if (violations.length === 0) {
+                core.info(`PR #${pr.number} passed no-claude checks.`);
+                return;
+              }
+
+              for (const v of violations) {
+                core.error(`[${v.ruleId}] ${v.target}: ${v.evidence}`);
+              }
+
+              const marker = `<!-- e4c-no-claude:${pr.headSha} -->`;
+              const existingComments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: pr.number,
+                per_page: 100,
+              });
+              const alreadyCommented = existingComments.some(
+                (comment) => typeof comment.body === 'string' && comment.body.includes(marker)
+              );
+
+              if (!alreadyCommented) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  body: formatPrComment(pr.headSha, violations),
+                });
+              }
+
+              if (pr.state === 'open') {
+                await github.rest.pulls.update({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  state: 'closed',
+                });
+              }
+
+              core.setFailed(`PR #${pr.number} blocked with ${violations.length} E4C-1.0 Section 3(a) violation(s).`);
+              return;
+            }
+
+            if (context.eventName === 'push') {
+              const pushData = await collectPushData(owner, repo);
+              if (!pushData) {
+                core.info('Push has no new commits to evaluate.');
+                return;
+              }
+
+              const violations = evaluate({
+                pr: null,
+                commits: pushData.commits,
+                files: pushData.files,
+              });
+
+              if (violations.length === 0) {
+                core.info('Push passed no-claude checks.');
+                return;
+              }
+
+              for (const v of violations) {
+                core.error(`[${v.ruleId}] ${v.target}: ${v.evidence}`);
+              }
+              core.setFailed(`Push contains ${violations.length} E4C-1.0 Section 3(a) violation(s).`);
+            }
